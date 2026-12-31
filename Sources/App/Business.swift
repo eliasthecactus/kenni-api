@@ -604,7 +604,7 @@ struct BusinessDeviceAuth {
             throw Abort(.unauthorized, reason: "missing or invalid business device authentication")
         }
         try await SignedRequest.verify(
-            req, context: "business-device", signer: idRaw.uppercased(), publicKey: key,
+            req, context: "business-device", signer: id.uuidString, publicKey: key,
             timestampHeader: "X-Kenni-Business-Timestamp",
             signatureHeader: "X-Kenni-Business-Signature")
         try await req.enforce(req.application.rateLimits.perKey, key: "business:\(id)")

@@ -17,6 +17,11 @@ final class DeviceRegistration: Model, @unchecked Sendable {
     @Field(key: "apns_token") var apnsToken: String
     /// "production" | "development"; nil → the server's `APNS_ENV`.
     @OptionalField(key: "apns_environment") var apnsEnvironment: String?
+    /// Comma-separated digests of the contact tokens this phone accepts; nil for app
+    /// versions that don't send any (see `InboundPolicy`).
+    @OptionalField(key: "contact_tokens") var contactTokens: String?
+    /// Refuse everyone without a valid contact token.
+    @OptionalField(key: "contacts_only") var contactsOnly: Bool?
     @Timestamp(key: "created_at", on: .create) var createdAt: Date?
     @Timestamp(key: "updated_at", on: .update) var updatedAt: Date?
 

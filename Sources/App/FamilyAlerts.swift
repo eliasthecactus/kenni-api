@@ -28,6 +28,8 @@ struct SendFamilyAlertDTO: Content {
     let alertID: UUID
     let to: String
     let payload: String
+    /// Proves the sender is one of the recipient's contacts (see `InboundPolicy`).
+    let contactToken: String?
 }
 
 struct FamilyAlertDTO: Content {
@@ -44,13 +46,8 @@ func registerFamilyAlertRoutes(on v1: any RoutesBuilder) {
         guard dto.payload.count < 4096, dto.to.count <= 64 else { throw Abort(.payloadTooLarge) }
         let limits = req.application.rateLimits
         try await req.enforce(limits.alerts, key: auth.keyID)
-        let targets = try await DeviceRegistration.query(on: req.db)
-            .filter(\.$keyID == dto.to).all()
-        guard !targets.isEmpty,
-              try await !Block.exists(blocker: dto.to, blocked: auth.keyID, on: req.db) else {
-            throw Abort(.notFound, reason: "recipient is not reachable")
-        }
-        try await req.enforce(limits.perRecipient, key: dto.to)
+        let targets = try await InboundPolicy.authorize(
+            req, from: auth.keyID, to: dto.to, contactToken: dto.contactToken)
         guard try await FamilyAlert.find(dto.alertID, on: req.db) == nil else {
             throw Abort(.conflict, reason: "alert id already used")
         }

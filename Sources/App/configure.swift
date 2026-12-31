@@ -49,6 +49,7 @@ func configure(_ app: Application, businessConfiguration: BusinessConfiguration)
     app.migrations.add(ExtendBusinessAdministration())
     app.migrations.add(CreateAdministration())
     app.migrations.add(CreateFamilyAlertsAndActivities())
+    app.migrations.add(AddContactTokens())
     // Single instance: migrate on boot. Several replicas: set AUTO_MIGRATE=false
     // and run `App migrate --yes` once per deploy instead.
     if Environment.get("AUTO_MIGRATE") != "false" {

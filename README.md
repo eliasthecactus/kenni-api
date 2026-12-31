@@ -18,7 +18,7 @@ for the threat model.
 |---|---|
 | `GET /health` · `GET /livez` | Readiness (checks the database) · liveness |
 | `GET /metrics` | Prometheus counters (only with `METRICS_TOKEN`) |
-| `POST` / `DELETE /v1/devices` | Register or remove this installation's APNs token (several per key) |
+| `POST` / `DELETE /v1/devices` | Register or remove this installation's APNs token (several per key), with the contact tokens it accepts |
 | `DELETE /v1/me` | Erase everything the relay holds for the calling key |
 | `POST /v1/blocks` · `DELETE /v1/blocks/:key` | Stop relaying anything from a key |
 | `POST /v1/verify/requests` | Relay a live-check request to all of the target's devices + push |
@@ -61,8 +61,8 @@ nonce, and each one is accepted once. See `KenniAuth.swift`.
 
 ## Client IPs and rate limits
 
-Rate limits key on the client IP, which only trusted proxies may report through
-`X-Forwarded-For` (`TRUST_PROXY`, see `.env.example`). The default trusts loopback and
+Rate limits key on the client's network (its IPv4 address or IPv6 /64). Only trusted
+proxies may report the address through `X-Forwarded-For` (`TRUST_PROXY`, see `.env.example`). The default trusts loopback and
 private networks, which is right when Coolify's Traefik is the only proxy.
 
 **With a CDN or second proxy in front of Traefik** (Cloudflare or any other), two things
@@ -81,8 +81,10 @@ are needed:
    `forwardedHeaders.trustedIPs=<CDN ranges>` instead of `insecure=true`.
 2. On the kenni-api service set `TRUST_PROXY=2` (CDN + Traefik).
 
-Signed requests are also limited per key (offices behind one NAT don't share a budget),
-recipients per sender, and wrong business PINs draw from a global budget. The limiter is
+Signed requests are also limited per key (offices behind one NAT don't share a budget).
+Senders who prove they are a contact (see [`SECURITY.md`](SECURITY.md) → "Contact tokens")
+have their own limit per recipient; everyone else shares a small one. Wrong business PINs
+draw from a global budget, of which one network gets a small part. The limiter is
 in memory: with several replicas, add a shared limiter in front.
 
 ## Config (env)

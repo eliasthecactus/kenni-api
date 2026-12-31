@@ -105,9 +105,10 @@ final class BusinessTests: XCTestCase {
     }
 
     /// A signed-in admin cookie + CSRF token without going through the forms.
-    func adminSession(role: AdminSession.Role, businessID: UUID? = nil) async throws -> (String, String) {
+    func adminSession(role: AdminSession.Role, businessID: UUID? = nil,
+                      actor: String = "tester") async throws -> (String, String) {
         let token = randomBusinessToken()
-        let session = AdminSession(tokenDigest: AdminSessions.digest(token), actor: "tester",
+        let session = AdminSession(tokenDigest: AdminSessions.digest(token), actor: actor,
                                    role: role, businessID: businessID, ttl: 600)
         try await session.create(on: app.db)
         return ("kenni_admin=\(token)", session.csrf)
@@ -294,12 +295,14 @@ final class BusinessTests: XCTestCase {
         let other = try await makeBusiness("Other AG")
         let otherDevice = try await enroll(other)
         let (cookie, csrf) = try await adminSession(role: .business,
-                                                    businessID: try acme.requireID())
+                                                    businessID: try acme.requireID(),
+                                                    actor: "it@acme.ch")
         // Business sessions need an active business with SSO configured.
         acme.slug = "acme"
         acme.ssoIssuer = "https://idp.test"
         acme.ssoClientID = "client"
         acme.ssoClientSecretSealed = configuration.seal("secret")
+        acme.ssoAllowedEmails = "it@acme.ch"
         try await acme.save(on: app.db)
 
         let foreign = try await adminPost(
@@ -315,6 +318,13 @@ final class BusinessTests: XCTestCase {
         let missingCSRF = try await adminPost("/admin/businesses/\(try acme.requireID())/devices",
                                               form: "csrf=nope&deviceLabel=Phone", cookie: cookie)
         XCTAssertEqual(missingCSRF, .forbidden)
+
+        // Taken off the allow list: the open session ends with the next click.
+        acme.ssoAllowedEmails = "boss@acme.ch"
+        try await acme.save(on: app.db)
+        let removed = try await adminPost("/admin/businesses/\(try acme.requireID())/devices",
+                                          form: "csrf=\(csrf)&deviceLabel=Phone", cookie: cookie)
+        XCTAssertEqual(removed, .seeOther, "sent back to the sign-in page")
     }
 
     func testSSOAllowList() {
