@@ -48,19 +48,33 @@ actor RateLimiterStore {
 
 /// Every limiter the API uses, configured once at boot.
 struct RateLimits: Sendable {
-    /// All traffic, per client IP.
+    // "Per network" means the client address, or its /64 for IPv6.
+
+    /// All traffic, per network.
     let perIP: RateLimiterStore
     /// Signed requests, per signing key — offices behind one NAT don't share it.
     let perKey: RateLimiterStore
-    /// Unauthenticated business lookups (enrollment claim, PIN verify), per IP.
+    /// Unauthenticated business lookups (enrollment claim, PIN verify), per network.
     let businessLookup: RateLimiterStore
+    /// Wrong business PINs per network, so no single one can drain `pinFailures`.
+    let pinFailuresPerNetwork: RateLimiterStore
     /// Wrong business PINs across all clients — caps distributed guessing.
     let pinFailures: RateLimiterStore
-    /// Verification requests and alerts arriving at one recipient key.
+    /// Everything arriving at one recipient from senders who didn't prove they are
+    /// one of its contacts (see `InboundPolicy`).
     let perRecipient: RateLimiterStore
+    /// How much of `perRecipient` one sender may use.
+    let strangerPerSender: RateLimiterStore
+    /// How much of `perRecipient` one network may use: keys are free, networks less so.
+    let strangerPerNetwork: RateLimiterStore
+    /// Requests and alerts from one proven contact to one recipient. Never touches
+    /// `perRecipient`, so strangers can't use up a contact's room.
+    let perContact: RateLimiterStore
     /// Verification requests from one sender to one recipient.
     let perPair: RateLimiterStore
-    /// Admin portal sign-in attempts, per IP.
+    /// Business confirmations arriving at one customer.
+    let outboundPerRecipient: RateLimiterStore
+    /// Admin portal sign-in attempts, per network.
     let adminLogin: RateLimiterStore
     /// Family alerts sent by one key.
     let alerts: RateLimiterStore
@@ -75,16 +89,22 @@ struct RateLimits: Sendable {
             perIP: RateLimiterStore(limit: int("RATE_LIMIT", 300), window: 60),
             perKey: RateLimiterStore(limit: int("RATE_LIMIT_PER_KEY", 120), window: 60),
             businessLookup: RateLimiterStore(limit: 10, window: 60),
+            pinFailuresPerNetwork: RateLimiterStore(limit: 20, window: 600),
             pinFailures: RateLimiterStore(limit: int("PIN_FAILURE_BUDGET", 300), window: 600),
             perRecipient: RateLimiterStore(limit: 20, window: 600),
+            strangerPerSender: RateLimiterStore(limit: 5, window: 600),
+            strangerPerNetwork: RateLimiterStore(limit: 8, window: 600),
+            perContact: RateLimiterStore(limit: 20, window: 600),
             perPair: RateLimiterStore(limit: 4, window: 60),
+            outboundPerRecipient: RateLimiterStore(limit: 20, window: 600),
             adminLogin: RateLimiterStore(limit: 10, window: 900),
             alerts: RateLimiterStore(limit: 10, window: 3_600),
             outbound: RateLimiterStore(limit: 60, window: 3_600))
     }
 
     var all: [RateLimiterStore] {
-        [perIP, perKey, businessLookup, pinFailures, perRecipient, perPair,
+        [perIP, perKey, businessLookup, pinFailuresPerNetwork, pinFailures, perRecipient,
+         strangerPerSender, strangerPerNetwork, perContact, perPair, outboundPerRecipient,
          adminLogin, alerts, outbound]
     }
 }
@@ -121,7 +141,7 @@ struct RateLimitMiddleware: AsyncMiddleware {
         if request.url.path == "/health" || request.url.path == "/livez" {
             return try await next.respond(to: request)
         }
-        try await request.enforce(store, key: request.clientIP)
+        try await request.enforce(store, key: request.clientNetwork)
         return try await next.respond(to: request)
     }
 }

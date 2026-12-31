@@ -60,11 +60,13 @@ enum AdminSessions {
               let session = try await AdminSession.query(on: req.db)
                 .filter(\.$tokenDigest == digest(token)).first(),
               session.revokedAt == nil, session.expiresAt > Date() else { return nil }
-        if let businessID = session.businessID,
-           let business = try await Business.find(businessID, on: req.db),
-           business.status != .active || !business.isSSOConfigured {
-            // A business admin's access ends with the business or its SSO setup.
-            return nil
+        if !session.isSuper {
+            // A business admin's access ends with the business, its SSO setup or their
+            // place on its allow list — at once, not when the session runs out.
+            guard let businessID = session.businessID,
+                  let business = try await Business.find(businessID, on: req.db),
+                  business.status == .active, business.isSSOConfigured,
+                  business.allowsSSOEmail(session.actor) else { return nil }
         }
         return session
     }

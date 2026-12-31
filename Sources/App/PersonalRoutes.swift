@@ -6,6 +6,10 @@ struct DeviceDTO: Content {
     /// "production" | "development" — which APNs endpoint this build's token
     /// belongs to. Optional for app versions ≤ 1.0.2.
     let apnsEnvironment: String?
+    /// Digests of the contact tokens this phone accepts, and whether everyone else is
+    /// refused. Missing from app versions < 2.0 (see `InboundPolicy`).
+    let contactTokens: [String]?
+    let contactsOnly: Bool?
 }
 
 struct UnregisterDeviceDTO: Content {
@@ -19,6 +23,8 @@ struct VerifyRequestDTO: Content {
     /// Optional Live Activity push token of the requester's countdown.
     let activityToken: String?
     let activityEnvironment: String?
+    /// Proves the sender is one of the recipient's contacts (see `InboundPolicy`).
+    let contactToken: String?
 }
 
 struct VerifyResponseDTO: Content {
@@ -58,16 +64,15 @@ func registerPersonalRoutes(on v1: any RoutesBuilder) {
                 || ["production", "development"].contains(dto.apnsEnvironment!) else {
             throw Abort(.badRequest, reason: "unknown APNs environment")
         }
-        if let existing = try await DeviceRegistration.query(on: req.db)
-            .filter(\.$apnsToken == token).first() {
-            existing.keyID = auth.keyID
-            existing.customerID = CustomerID.make(keyID: auth.keyID) ?? ""
-            existing.apnsEnvironment = dto.apnsEnvironment
-            try await existing.save(on: req.db)
-        } else {
-            try await DeviceRegistration(keyID: auth.keyID, apnsToken: token,
-                                         apnsEnvironment: dto.apnsEnvironment).create(on: req.db)
-        }
+        let registration = try await DeviceRegistration.query(on: req.db)
+            .filter(\.$apnsToken == token).first()
+            ?? DeviceRegistration(keyID: auth.keyID, apnsToken: token,
+                                  apnsEnvironment: dto.apnsEnvironment)
+        registration.keyID = auth.keyID
+        registration.customerID = CustomerID.make(keyID: auth.keyID) ?? ""
+        registration.apnsEnvironment = dto.apnsEnvironment
+        try registration.setContactTokens(dto.contactTokens, contactsOnly: dto.contactsOnly)
+        try await registration.save(on: req.db)
         let registrations = try await DeviceRegistration.query(on: req.db)
             .filter(\.$keyID == auth.keyID)
             .sort(\.$updatedAt, .descending)
@@ -112,7 +117,7 @@ func registerPersonalRoutes(on v1: any RoutesBuilder) {
     v1.post("blocks") { req async throws -> HTTPStatus in
         let auth = try await KenniAuth.verify(req)
         let dto = try req.content.decode(BlockDTO.self)
-        guard let keyData = Data(base64URLEncoded: dto.key), keyData.count == 32 else {
+        guard KeyID.isValid(dto.key) else {
             throw Abort(.badRequest, reason: "malformed key")
         }
         if try await !Block.exists(blocker: auth.keyID, blocked: dto.key, on: req.db) {
@@ -124,6 +129,9 @@ func registerPersonalRoutes(on v1: any RoutesBuilder) {
     v1.delete("blocks", ":key") { req async throws -> HTTPStatus in
         let auth = try await KenniAuth.verify(req)
         let blocked = try req.parameters.require("key")
+        guard KeyID.isValid(blocked) else {
+            throw Abort(.badRequest, reason: "malformed key")
+        }
         try await Block.query(on: req.db)
             .filter(\.$blockerKeyID == auth.keyID)
             .filter(\.$blockedKeyID == blocked)
@@ -145,16 +153,12 @@ func registerPersonalRoutes(on v1: any RoutesBuilder) {
         guard try await VerificationRequest.find(dto.requestID, on: req.db) == nil else {
             throw Abort(.conflict, reason: "request id already used")
         }
-        let targets = try await DeviceRegistration.query(on: req.db)
-            .filter(\.$keyID == dto.to).all()
-        guard !targets.isEmpty,
-              try await !Block.exists(blocker: dto.to, blocked: auth.keyID, on: req.db) else {
-            throw Abort(.notFound, reason: "recipient is not reachable")
-        }
-        // Anyone holding a public key could otherwise flood its owner with pushes.
-        let limits = req.application.rateLimits
-        try await req.enforce(limits.perRecipient, key: dto.to)
-        try await req.enforce(limits.perPair, key: "\(auth.keyID)>\(dto.to)")
+        // Anyone holding a public key could otherwise flood its owner with pushes. The
+        // pair limit comes first so what it refuses never counts against the recipient.
+        try await req.enforce(req.application.rateLimits.perPair,
+                              key: "\(auth.keyID)>\(dto.to)")
+        let targets = try await InboundPolicy.authorize(
+            req, from: auth.keyID, to: dto.to, contactToken: dto.contactToken)
 
         let request = VerificationRequest(
             requestID: dto.requestID, fromKeyID: auth.keyID,

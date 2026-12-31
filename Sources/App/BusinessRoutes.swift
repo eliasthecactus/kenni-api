@@ -20,7 +20,7 @@ func registerBusinessRoutes(on v1: any RoutesBuilder, app: Application,
         guard dto.token.count <= 200,
               let invitationIDRaw = dto.token.split(separator: ".", maxSplits: 1).first,
               let invitationID = UUID(uuidString: String(invitationIDRaw)),
-              let keyData = Data(base64URLEncoded: dto.publicKey), keyData.count == 32,
+              let keyData = KeyID.decode(dto.publicKey),
               let signature = Data(base64URLEncoded: dto.signature),
               let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData),
               publicKey.isValidSignature(
@@ -194,7 +194,7 @@ func registerBusinessRoutes(on v1: any RoutesBuilder, app: Application,
         guard keys.count == 1, let customerKey = keys.first else {
             throw Abort(.notFound, reason: "customer is not reachable")
         }
-        try await req.enforce(req.application.rateLimits.perRecipient, key: customerKey)
+        try await req.enforce(req.application.rateLimits.outboundPerRecipient, key: customerKey)
         let verification = OutboundVerification(businessDeviceID: deviceID,
                                                 customerKeyID: customerKey)
         try await verification.create(on: req.db)
@@ -276,9 +276,13 @@ func registerBusinessRoutes(on v1: any RoutesBuilder, app: Application,
             throw Abort(.serviceUnavailable, reason: "business verification is not configured")
         }
         // Per-IP limits don't stop guessing spread over many addresses, so wrong
-        // PINs also draw from one global budget.
+        // PINs also draw from one global budget. Each network has a smaller one of its
+        // own, so a single attacker can't stop everybody else's checks.
         let failures = req.application.rateLimits.pinFailures
-        guard await !failures.isExhausted("global") else {
+        let networkFailures = req.application.rateLimits.pinFailuresPerNetwork
+        let network = req.clientNetwork
+        guard await !networkFailures.isExhausted(network),
+              await !failures.isExhausted("global") else {
             throw Abort(.tooManyRequests, reason: "too many wrong PINs, try again shortly")
         }
         let dto = try req.content.decode(VerifyBusinessPINDTO.self)
@@ -303,6 +307,7 @@ func registerBusinessRoutes(on v1: any RoutesBuilder, app: Application,
               device.revokedAt == nil,
               let business = try await Business.find(device.businessID, on: req.db),
               business.status == .active else {
+            await networkFailures.record(network)
             await failures.record("global")
             await req.application.metrics.increment(
                 #"kenni_business_pin_checks_total{result="rejected"}"#)

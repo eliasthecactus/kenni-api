@@ -24,7 +24,7 @@ struct KenniAuth {
     static func verify(_ req: Request) async throws -> KenniAuth {
         guard
             let keyID = req.headers.first(name: "X-Kenni-Id"),
-            let keyData = Data(base64URLEncoded: keyID), keyData.count == 32,
+            let keyData = KeyID.decode(keyID),
             let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData)
         else {
             throw Abort(.unauthorized, reason: "missing or malformed auth headers")
@@ -35,6 +35,21 @@ struct KenniAuth {
         try await req.enforce(req.application.rateLimits.perKey, key: "key:\(keyID)")
         return KenniAuth(keyID: keyID, publicKey: publicKey)
     }
+}
+
+/// Key ids are compared as text all over the database (blocks, registrations, replay
+/// cache), so each key may have exactly one spelling: unpadded base64url. Without
+/// this, `abc`, `abc=` and `abd` (unused trailing bits) would all be the same key
+/// under three names — and a blocked sender could simply pick another one.
+enum KeyID {
+    /// The 32 key bytes, or nil unless `raw` is the one accepted spelling.
+    static func decode(_ raw: String) -> Data? {
+        guard let data = Data(base64URLEncoded: raw), data.count == 32,
+              data.base64URLEncodedString() == raw else { return nil }
+        return data
+    }
+
+    static func isValid(_ raw: String) -> Bool { decode(raw) != nil }
 }
 
 enum SignedRequest {
@@ -68,8 +83,11 @@ enum SignedRequest {
             guard (16...64).contains(nonce.count), Data(base64URLEncoded: nonce) != nil else {
                 throw Abort(.unauthorized, reason: "malformed nonce")
             }
-        } else if !req.application.acceptsLegacySignatures {
-            throw Abort(.unauthorized, reason: "this app version is no longer supported")
+        } else {
+            guard req.application.acceptsLegacySignatures else {
+                throw Abort(.unauthorized, reason: "this app version is no longer supported")
+            }
+            await req.application.metrics.increment("kenni_legacy_signatures_total")
         }
 
         let body = req.body.data.map(String.init(buffer:)) ?? ""
@@ -81,8 +99,10 @@ enum SignedRequest {
             throw Abort(.unauthorized, reason: "invalid signature")
         }
 
-        // One use per (signer, nonce) — or per signature for legacy clients.
-        let replayMaterial = nonce.map { "\(context)\n\(signer)\n\($0)" } ?? signatureRaw
+        // One use per (signer, nonce) — or per signature for legacy clients. The
+        // signature isn't itself signed, so its decoded bytes count, not its spelling.
+        let replayMaterial = nonce.map { "\(context)\n\(signer)\n\($0)" }
+            ?? signature.base64URLEncodedString()
         try await UsedNonce.consume(
             digest: SHA256.hash(data: Data(replayMaterial.utf8)).hex,
             expiresAt: Date(timeIntervalSince1970: timestamp + window),

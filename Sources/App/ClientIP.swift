@@ -147,6 +147,20 @@ enum IPAddress {
         parseV4(string) ?? parseV6(string)
     }
 
+    /// What rate limits count: the address for IPv4, the /64 network for IPv6. One
+    /// home connection or phone owns at least a whole /64, so counting single IPv6
+    /// addresses would hand every client an endless supply of fresh limits.
+    static func network(of raw: String) -> String {
+        guard let bytes = parse(raw), bytes.count == 16 else { return raw }
+        let mapped = Array(repeating: UInt8(0), count: 10) + [0xFF, 0xFF]
+        if Array(bytes.prefix(12)) == mapped {
+            return bytes.suffix(4).map(String.init).joined(separator: ".")
+        }
+        return stride(from: 0, to: 8, by: 2)
+            .map { String(Int(bytes[$0]) << 8 | Int(bytes[$0 + 1]), radix: 16) }
+            .joined(separator: ":") + "::/64"
+    }
+
     private static func parseV4(_ string: String) -> [UInt8]? {
         var address = in_addr()
         guard inet_pton(AF_INET, string, &address) == 1 else { return nil }
@@ -170,5 +184,9 @@ extension Application {
 }
 
 extension Request {
+    /// The exact address, for the audit log.
     var clientIP: String { application.clientIPResolver.clientIP(for: self) }
+
+    /// The client's network, for rate limits.
+    var clientNetwork: String { IPAddress.network(of: clientIP) }
 }
